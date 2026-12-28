@@ -1,0 +1,30 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["*/Dockerfile"]
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: {contents: read, packages: write}
+    strategy:
+      fail-fast: false
+      matrix: {image: [erin, excalidraw, linkding]}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Build, push, scan
+        env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}", NAME: "${{ matrix.image }}"}
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/steficzko/$NAME-patched"
+          TAG="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          docker build --pull -t "$IMG:$TAG" "$NAME"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMG:$TAG"
+          D="$(docker buildx imagetools inspect "$IMG:$TAG" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "### PIN $IMG:$TAG@$D" >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --quiet --scanners vuln --severity CRITICAL "$IMG:$TAG" | tee -a "$GITHUB_STEP_SUMMARY" || true
